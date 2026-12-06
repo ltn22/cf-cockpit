@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 """Cockpit CLI — command-line interface for sensor monitoring.
 
-Unknown transducer types are looked up in the DNS. When the device announces a
-SID that no --model file covers (e.g. 10000203, a BME280), the client asks
-sid.yt (the `dig` command must be installed), downloads the module's .sid
-(repository= key) and .yang (yang= key) and keeps them in
-$XDG_CACHE_HOME/cockpit/sid (default ~/.cache/cockpit/sid). The YANG gives the
-default unit, precision and category of each identity. If the DNS cannot be
-reached, a copy kept from an earlier run is used; delete the folder to start
-over. A SID that stays unknown is listed as such and its values are ignored.
+Discovery of the modules of the device. The client first FETCHes the well-known
+SID 70001, the list "module" of ietf-coreconf-well-known (draft-imtguy-core-
+restconf-coreconf-gateway): the answer gives the entry-point SID (and the
+revision) of every YANG module of the device. A device may also anticipate what
+the client will ask next: the station adds /bootstrap to the same map,
+{70001: [...], 62002: {...}}, and the client takes it instead of asking for the
+bootstrap again, once the entry-point 62000 has told it which module is
+coreconf-m2m.
+
+The .sid and .yang of each module are found, by its entry-point SID, in the
+folder of this program, then in $XDG_CACHE_HOME/cockpit/sid (default
+~/.cache/cockpit/sid); a module found nowhere is looked up in the DNS (sid.yt, the
+`dig` command must be installed): the DNS is then only the place where the files
+are downloaded from, and they are kept in the cache folder.
+
+A device that does not know the SID 70001 (CoAP 4.04) is handled as before: the
+client FETCHes /bootstrap, and looks the transducer types that no --model file
+covers (e.g. 10000203, a BME280) up in the DNS. This fallback goes away once every
+device lists its modules; --no-well-known forces it. A SID that stays unknown is
+listed as such and its values are ignored.
 """
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 import asyncio
 import argparse
@@ -44,6 +56,14 @@ _IDENTITY_RE = re.compile(r"identity\s+([\w.-]+)\s*\{([^}]*)\}", re.S)
 _DEFAULT_EXT_RE = re.compile(r"ccm2m:(default-unit|default-precision|default-category)\s+\"([^\"]*)\"")
 
 
+# ietf-coreconf-well-known: the module itself, and its list "module". A FETCH of the list answers
+# {70001: [{1: entry-point, 2: revision}, ...]}: the keys of an entry are the deltas from the SID of the list
+# (1 = leaf entry-point 70002, 2 = leaf revision 70003); the revision may be absent.
+WELL_KNOWN_MODULE_SID = 70000
+WELL_KNOWN_SID = 70001
+_ENTRY_POINT_KEY = 1
+_REVISION_KEY = 2
+
 # SID and YANG files learned through the DNS (sid.yt) are kept here.
 SID_CACHE_DIR = (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
                  / "cockpit" / "sid")
@@ -57,6 +77,47 @@ def _download(url: str, timeout: float = 10.0) -> bytes:
 def _derive_yang_url(sid_url: str) -> str | None:
     """The .yang next to a .sid URL — used when the DNS carries no yang= key."""
     return sid_url[:-len(".sid")] + ".yang" if sid_url.endswith(".sid") else None
+
+
+class FetchError(RuntimeError):
+    """A FETCH the device answered with an error code (``code`` is the CoAP code)."""
+
+    def __init__(self, instance_id, code):
+        super().__init__(f"FETCH {instance_id}: {code}")
+        self.code = code
+
+
+def _revision_text(revision) -> str | None:
+    """A revision of the list "module": the integer YYYYMMDD or the string YYYY-MM-DD, as YYYY-MM-DD."""
+    if isinstance(revision, int) and not isinstance(revision, bool) and 10000101 <= revision <= 99991231:
+        text = str(revision)
+        return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    if isinstance(revision, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", revision):
+        return revision
+    return None
+
+
+def parse_well_known(payload: bytes) -> tuple[list[dict], dict]:
+    """
+    Decode the answer to a FETCH of the well-known SID 70001.
+
+    Returns (modules, anticipated). ``modules`` is the list of the modules of the device, each
+    {"entry_point": SID, "revision": "YYYY-MM-DD" or None}. ``anticipated`` is whatever else the
+    map holds, {SID: value}: what the device sent before it was asked, e.g. the bootstrap
+    {62002: {...}}. Raises ValueError when the answer is not the list (a device that does not
+    implement it may answer with the CBOR value undefined).
+    """
+    data = cbor.loads(payload)
+    if not isinstance(data, dict) or not isinstance(data.get(WELL_KNOWN_SID), list):
+        raise ValueError("the answer is not the list of modules")
+    modules = []
+    for entry in data[WELL_KNOWN_SID]:
+        if not isinstance(entry, dict) or not isinstance(entry.get(_ENTRY_POINT_KEY), int):
+            raise ValueError("an entry of the list of modules has no entry-point")
+        modules.append({"entry_point": entry[_ENTRY_POINT_KEY],
+                        "revision": _revision_text(entry.get(_REVISION_KEY))})
+    anticipated = {sid: value for sid, value in data.items() if sid != WELL_KNOWN_SID}
+    return modules, anticipated
 
 
 def _no_data(precision: int | None) -> str:
@@ -163,6 +224,29 @@ class SidCatalog:
                 continue
         return None
 
+    def find_local(self, sid: int, folders=None) -> dict | None:
+        """
+        Find the module whose entry-point or range covers *sid* among the SID files of *folders* (this
+        program's folder, then the cache folder of the DNS) and register it. The most recent revision
+        of a module wins. Returns the module record, or None.
+        """
+        if self.module_of(sid) is not None:
+            return self.module_of(sid)
+        found = None
+        for folder in (folders if folders is not None else [Path(__file__).resolve().parent, SID_CACHE_DIR]):
+            for path in sorted(Path(folder).glob("*.sid"), reverse=True):
+                try:
+                    meta = json.loads(path.read_text())
+                    meta = meta.get("ietf-sid-file:sid-file", meta)
+                    if any(int(r["entry-point"]) <= sid < int(r["entry-point"]) + int(r["size"])
+                           for r in meta.get("assignment-range", [])):
+                        found = path if found is None or str(path.name) > str(found.name) else found
+                except Exception:
+                    continue
+            if found is not None:
+                return self._add(found)
+        return None
+
     def module_of(self, sid: int | None) -> dict | None:
         """The module whose assignment-range covers *sid*."""
         if sid is None:
@@ -236,7 +320,9 @@ class SidCatalog:
 
 
 class CockpitCLI:
-    def __init__(self, host: str, port: int | None, sid_files: list[str], timeout: float = 10.0):
+    def __init__(self, host: str, port: int | None, sid_files: list[str], timeout: float = 10.0,
+                 well_known: bool = True):
+        self.well_known = well_known  # False: do not ask for the list of modules, use the DNS
         self.host = host
         self.port = port
         self.sid_files = sid_files
@@ -280,7 +366,7 @@ class CockpitCLI:
         req = self._coap_request("c", cbor.dumps(instance_id))
         resp = await asyncio.wait_for(self.protocol.request(req).response, timeout=self.timeout)
         if not resp.code.is_successful():
-            raise RuntimeError(f"FETCH {instance_id}: {resp.code}")
+            raise FetchError(instance_id, resp.code)
         return resp.payload
 
     async def init(self):
@@ -292,9 +378,66 @@ class CockpitCLI:
         self.module = self._structure_module()
         self.protocol = await aiocoap.Context.create_client_context()
 
+    async def _well_known(self) -> tuple[list[dict], dict] | None:
+        """
+        FETCH the well-known SID 70001: the modules of the device, and what it sent with them.
+
+        Returns (modules, anticipated) as parse_well_known() does, or None when the device does not
+        implement the list: CoAP 4.04, or an answer that is not the list. Any other error is raised.
+        """
+        try:
+            payload = await self._fetch(WELL_KNOWN_SID)
+        except FetchError as e:
+            if e.code == aiocoap.NOT_FOUND:
+                return None
+            raise
+        try:
+            return parse_well_known(payload)
+        except Exception as e:
+            print(f"  well-known: the answer cannot be read ({e})")
+            return None
+
+    def _load_modules(self, modules: list[dict]):
+        """
+        Make the SID file of every module of the device available, and decode with all of them.
+
+        Looks for each entry-point SID in the local files, then in the cache; only a module found
+        nowhere is looked up in the DNS, which gives the place to download its files from.
+        """
+        print("\n  Modules of the device (ietf-coreconf-well-known)")
+        learned = []
+        for m in modules:
+            sid, wanted = m["entry_point"], m["revision"]
+            if sid == WELL_KNOWN_MODULE_SID:
+                print(f"    {sid:>9}  ietf-coreconf-well-known" + (f"@{wanted}" if wanted else ""))
+                continue
+            known = self.catalog.module_of(sid) is not None
+            mod = self.catalog.find_local(sid)
+            if mod is None:
+                mod = self.catalog.learn(sid)
+            if mod is not None and not known:
+                learned.append(mod)
+            if mod is None:
+                print(f"    {sid:>9}  unknown module: its values will be ignored")
+                continue
+            note = ""
+            if wanted and mod["revision"] < wanted:
+                note = f"  (warning: the device has revision {wanted}, the SID file is older)"
+            print(f"    {sid:>9}  {mod['name']}@{mod['revision']}{note}")
+        if learned:
+            self.sid_paths += [str(mod["path"]) for mod in learned]
+            self.model = CORECONFModel(self.sid_paths)
+            self.module = self._structure_module()
+
     async def bootstrap(self) -> list:
         """
-        Read the device's bootstrap container in one round trip.
+        Read the device's bootstrap container.
+
+        With ietf-coreconf-well-known one request is enough: the list of modules (SID 70001) tells
+        which module is the structure one, and a device that anticipates adds /bootstrap to the same
+        answer: it is used, and not asked for again. Otherwise (the device answers 4.04, or
+        --no-well-known) the bootstrap is read with a FETCH, and the DNS gives the modules of the
+        transducer types that no model covers.
 
         The whole sub-tree comes back: the scalar leaves (reference-epoch,
         uptime, minimal-step) together with the inventory entries. The
@@ -303,9 +446,24 @@ class CockpitCLI:
         """
         self.catalog.describe()
 
-        payload = await self._fetch(self.model.sids[f"/{self.module}:bootstrap"])
-        self.ds = self.model.create_datastore_from_cbor(payload)
-        self._learn_from_dns(payload)
+        discovered = await self._well_known() if self.well_known else None
+        if discovered is not None:
+            modules, anticipated = discovered
+            self._load_modules(modules)
+            bootstrap_sid = self.model.sids[f"/{self.module}:bootstrap"]
+            if bootstrap_sid in anticipated:
+                payload = cbor.dumps({bootstrap_sid: anticipated[bootstrap_sid]})
+                print(f"\n  {self.module}:bootstrap came with the list of modules: no second request.")
+            else:
+                payload = await self._fetch(bootstrap_sid)
+            self.ds = self.model.create_datastore_from_cbor(payload)
+        else:
+            if self.well_known:
+                print(f"\n  well-known: SID {WELL_KNOWN_SID} not known by the device (4.04): "
+                      "falling back to the bootstrap and the DNS.")
+            payload = await self._fetch(self.model.sids[f"/{self.module}:bootstrap"])
+            self.ds = self.model.create_datastore_from_cbor(payload)
+            self._learn_from_dns(payload)
 
         self.reference_epoch = self._leaf(f"/{self.module}:bootstrap/reference-epoch", 0)
         self.minimal_step = self._leaf(f"/{self.module}:bootstrap/minimal-step", 1) or 1
@@ -968,8 +1126,12 @@ def main():
     parser.add_argument("--host",  default="[::1]",                  help="CoAP host (default: [::1])")
     parser.add_argument("--port",  type=int, default=None,           help="CoAP port")
     parser.add_argument("--model", nargs="+", default=DEFAULT_SID_FILES,
-                        help="YANG/SID models to load (structure then identities); modules of "
-                         "unknown transducer types are fetched through the DNS")
+                        help="YANG/SID models to load (structure then identities); the other modules of "
+                         "the device are found by their entry-point SID in this folder and in the cache, "
+                         "else through the DNS")
+    parser.add_argument("--no-well-known", action="store_true",
+                        help="do not ask for the list of modules (SID 70001): read the bootstrap and "
+                         "look the unknown transducer types up in the DNS, as before")
     parser.add_argument("--timeout", type=float, default=10.0,          help="CoAP timeout in seconds (default: 10)")
     parser.add_argument("-v", "--verbose", action="store_true",         help="Verbose logs")
     args = parser.parse_args()
@@ -982,7 +1144,7 @@ def main():
     import aiocoap.meta
     print(f"cli v{__version__}  aiocoap v{aiocoap.meta.version}")
 
-    cli = CockpitCLI(args.host, args.port, args.model, timeout=args.timeout)
+    cli = CockpitCLI(args.host, args.port, args.model, timeout=args.timeout, well_known=not args.no_well_known)
     asyncio.run(cli.run())
 
 

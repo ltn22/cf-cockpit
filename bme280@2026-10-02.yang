@@ -1,0 +1,55 @@
+module bme280 {
+  yang-version 1.1;
+  namespace "urn:ietf:params:xml:ns:yang:bme280";
+  prefix bme280;
+
+  import coreconf-m2m {
+    prefix ccm2m;
+  }
+
+  organization "Bosch Sensortec GmbH";
+  contact
+    "https://www.bosch-sensortec.com/";
+
+  description
+    "Transducer-type identities of the Bosch BME280 combined temperature,
+     relative humidity and barometric pressure sensor, for use with the
+     coreconf-m2m generic M2M CoMI data model.";
+
+  revision 2026-10-02 {
+    description
+      "Initial revision: temperature, humidity and pressure. Each identity
+       carries the ccm2m:default-unit and ccm2m:default-precision extensions.
+       The precision is the number of decimals that carries the resolution
+       of the sensor in its normal measurement mode (x1 oversampling):
+       0.01 Cel, 0.01 %RH (the sensor resolves 0.008 %RH), and 0.01 hPa,
+       i.e. one pascal (the sensor resolves 0.18 Pa). The pressure is
+       reported in hPa, the unit of weather reports, rather than the
+       SenML-registered Pa.";
+  }
+
+  identity temperature {
+    base ccm2m:transducer-type;
+    ccm2m:default-category "sensor";
+    ccm2m:default-unit "Cel";
+    ccm2m:default-precision "2";
+    description "Temperature measurement (°C), resolution 0.01 °C.";
+  }
+
+  identity humidity {
+    base ccm2m:transducer-type;
+    ccm2m:default-category "sensor";
+    ccm2m:default-unit "%RH";
+    ccm2m:default-precision "2";
+    description "Relative humidity measurement (%), resolution 0.01 %.";
+  }
+
+  identity pressure {
+    base ccm2m:transducer-type;
+    ccm2m:default-category "sensor";
+    ccm2m:default-unit "hPa";
+    ccm2m:default-precision "2";
+    description
+      "Barometric pressure measurement (hPa), resolution 0.01 hPa (1 Pa).";
+  }
+}

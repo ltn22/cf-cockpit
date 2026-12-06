@@ -1,0 +1,46 @@
+{
+  "ietf-sid-file:sid-file": {
+    "module-name": "bme280",
+    "module-revision": "2026-10-02",
+    "sid-file-status": "unpublished",
+    "dependency-revision": [
+      {
+        "module-name": "coreconf-m2m",
+        "module-revision": "2026-09-01"
+      }
+    ],
+    "assignment-range": [
+      {
+        "entry-point": "10000200",
+        "size": "100"
+      }
+    ],
+    "item": [
+      {
+        "namespace": "module",
+        "identifier": "bme280",
+        "status": "unstable",
+        "sid": "10000200"
+      },
+      {
+        "namespace": "identity",
+        "identifier": "humidity",
+        "status": "unstable",
+        "sid": "10000201"
+      },
+      {
+        "namespace": "identity",
+        "identifier": "pressure",
+        "status": "unstable",
+        "sid": "10000202"
+      },
+      {
+        "namespace": "identity",
+        "identifier": "temperature",
+        "status": "unstable",
+        "sid": "10000203"
+      }
+    ],
+    "key-mapping": {}
+  }
+}
