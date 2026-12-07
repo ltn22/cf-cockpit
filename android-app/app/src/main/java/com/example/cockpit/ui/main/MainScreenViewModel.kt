@@ -19,7 +19,7 @@ class MainScreenViewModel(application: android.app.Application) : androidx.lifec
     private val _sessions = MutableStateFlow<List<ServerSession>>(
         listOf(
             ServerSession(
-                host = prefs.getString("last_host", "atmos.openschc.net") ?: "atmos.openschc.net",
+                host = prefs.getString("last_host", "meteo.openschc.net") ?: "meteo.openschc.net",
                 port = if (prefs.contains("last_port")) {
                     val p = prefs.getInt("last_port", 5683)
                     if (p == -1) null else p
@@ -31,7 +31,7 @@ class MainScreenViewModel(application: android.app.Application) : androidx.lifec
     val sessions: StateFlow<List<ServerSession>> = _sessions.asStateFlow()
 
     private data class ObsConfig(
-        val step: Long = 60000L,
+        val step: Long = 120000L,
         val maxSamples: Long = 10L,
         val encoding: Long = 1L,
         val checkInterval: Long = 10L
@@ -307,7 +307,7 @@ class MainScreenViewModel(application: android.app.Application) : androidx.lifec
     fun toggleTimeSeriesObservation(
         sessionId: String,
         transducer: Transducer,
-        step: Long = 60000L,
+        step: Long = 120000L,
         maxSamples: Long = 10L,
         encoding: Long = 1L,
         checkInterval: Long = 10L

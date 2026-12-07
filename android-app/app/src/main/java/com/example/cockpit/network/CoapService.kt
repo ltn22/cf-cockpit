@@ -325,7 +325,7 @@ object CoapService {
         port: Int?,
         transducer: Transducer,
         timeoutSeconds: Int,
-        step: Long = 60000L,
+        step: Long = 120000L,
         maxSamples: Long = 10L,
         encoding: Long = 1L,
         checkInterval: Long = 10L

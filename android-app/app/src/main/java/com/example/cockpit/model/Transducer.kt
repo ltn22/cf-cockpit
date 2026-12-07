@@ -40,6 +40,8 @@ data class Transducer(
             100015L -> "Wind Speed"
             100016L -> "X Orientation"
             100017L -> "Y Orientation"
+            100100L -> "Humidity Sensor Temp"
+            100101L -> "Compass Heading"
             else -> "Sensor-$typeSid"
         }
 }

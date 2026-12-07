@@ -1,7 +1,7 @@
 {
   "ietf-sid-file:sid-file": {
     "module-name": "coreconf-m2m",
-    "module-revision": "2026-05-26",
+    "module-revision": "2026-06-07",
     "sid-file-status": "unpublished",
     "dependency-revision": [
       {
@@ -123,6 +123,18 @@
         "identifier": "y-orientation",
         "status": "unstable",
         "sid": "100017"
+      },
+      {
+        "namespace": "identity",
+        "identifier": "humidity-sensor-temperature",
+        "status": "unstable",
+        "sid": "100100"
+      },
+      {
+        "namespace": "identity",
+        "identifier": "compass-heading",
+        "status": "unstable",
+        "sid": "100101"
       },
       {
         "namespace": "data",

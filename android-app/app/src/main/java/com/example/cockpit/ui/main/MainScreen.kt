@@ -445,7 +445,7 @@ fun HistoryConfigDialog(
     onDismiss: () -> Unit,
     onSubmit: (Long, Long, Long, Long) -> Unit
 ) {
-    var step by remember { mutableStateOf("60000") }
+    var step by remember { mutableStateOf("120000") }
     var maxSamples by remember { mutableStateOf("10") }
     var checkInterval by remember { mutableStateOf("10") }
     var encodingDelta by remember { mutableStateOf(true) } // true = delta (1), false = plain (0)
@@ -576,7 +576,7 @@ fun HistoryConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val sVal = step.toLongOrNull() ?: 60000L
+                    val sVal = step.toLongOrNull() ?: 120000L
                     val mVal = maxSamples.toLongOrNull() ?: 10L
                     val cVal = checkInterval.toLongOrNull() ?: 10L
                     val eVal = if (encodingDelta) 1L else 0L

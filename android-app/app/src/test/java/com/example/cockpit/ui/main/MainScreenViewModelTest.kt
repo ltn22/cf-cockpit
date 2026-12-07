@@ -13,7 +13,7 @@ class MainScreenViewModelTest {
         assertEquals(1, sessions.size)
         
         val firstSession = sessions[0]
-        assertEquals("atmos.openschc.net", firstSession.host)
+        assertEquals("meteo.openschc.net", firstSession.host)
         assertEquals(5683, firstSession.port)
         assertEquals(ConnectionState.Idle, firstSession.connectionState)
         assertTrue(firstSession.transducers.isEmpty())

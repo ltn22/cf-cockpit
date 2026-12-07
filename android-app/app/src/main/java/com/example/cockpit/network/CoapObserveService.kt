@@ -59,7 +59,7 @@ class CoapObserveService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var heartbeatJob: Job? = null
     private var notificationManager: NotificationManager? = null
-    private var currentHost: String = "atmos.openschc.net"
+    private var currentHost: String = "meteo.openschc.net"
 
     override fun onCreate() {
         super.onCreate()

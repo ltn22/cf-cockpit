@@ -9,7 +9,7 @@ object CoreconfHelper {
     private var cachedSid: String? = null
 
     /**
-     * Reads the coreconf-m2m@2026-05-26.sid file from assets,
+     * Reads the coreconf-m2m@2026-06-07.sid file from assets,
      * passes its contents to the pycoreconf Python library via Chaquopy,
      * and returns the resolved SID for '/transducers/transducer'.
      */
@@ -18,7 +18,7 @@ object CoreconfHelper {
         
         return try {
             val assetManager = context.assets
-            val inputStream = assetManager.open("coreconf-m2m@2026-05-26.sid")
+            val inputStream = assetManager.open("coreconf-m2m@2026-06-07.sid")
             val reader = BufferedReader(InputStreamReader(inputStream))
             val content = reader.use { it.readText() }
 

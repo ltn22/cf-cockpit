@@ -11,7 +11,7 @@ sealed interface ConnectionState {
 
 data class ServerSession(
     val id: String = UUID.randomUUID().toString(),
-    val host: String = "atmos.openschc.net",
+    val host: String = "meteo.openschc.net",
     val port: Int? = 5683,
     val timeout: Int = 10,
     val connectionState: ConnectionState = ConnectionState.Idle,
