@@ -24,17 +24,20 @@ from cli import CockpitCLI, FetchError, SidCatalog, parse_well_known
 WELL_KNOWN = 70001
 BOOTSTRAP = 62002
 
-# The list of the draft (draft-imtguy-core-restconf-coreconf-gateway): ietf-system 1700 (revision 2014-08-06) and
-# coreconf-m2m 62000, without revision. The bytes are the ones of the C firmware test (tests/host/test_well_known.c).
-DRAFT_LIST = bytes.fromhex("a1" "1a00011171" "82" "a2011906a4021a01335306" "a10119f230")
+# The list of the draft (draft-toutain-core-restconf-coreconf-gateway): ietf-system 1700 (feature ntp 1710,
+# revision 2014-08-06) and coreconf-m2m 62000, with neither. The bytes are the ones of the C firmware test
+# (tests/host/test_well_known.c).
+DRAFT_LIST = bytes.fromhex("a1" "1a00011171" "82" "a3011906a4" "02811906ae" "034420140806" "a10119f230")
 
-# The list of the station: well-known 70000, coreconf-m2m 62000, bme280 10000200, ietf-schc-ccm2m-mgmt 66600
+# The list of the station: well-known 70000, coreconf-m2m 62000, bme280 10000200, ietf-schc 2550 (feature
+# management 2948), ietf-schc-ccm2m-mgmt 66600
 STATION_LIST = bytes.fromhex(
-    "1a00011171" "84"
-    "a2011a00011170021a01352906"
-    "a20119f230021a01352825"
-    "a2011a00989748021a0135288a"
-    "a2011a00010428021a01352904")
+    "1a00011171" "85"
+    "a2011a00011170034420261204"
+    "a20119f230034420260901"
+    "a2011a00989748034420261002"
+    "a3011909f60281190b84034420261114"
+    "a2011a00010428034420261124")
 
 # /bootstrap as the station sends it: uptime (delta 8), minimal-step (6), inventory (1) of BME280 types (delta 3)
 BOOTSTRAP_VALUE = {8: 90, 6: 60, 1: [{3: 10000203}, {3: 10000202}, {3: 10000201}]}
@@ -94,35 +97,39 @@ def not_found(sid):
 
 def test_draft_example():
     modules, anticipated = parse_well_known(DRAFT_LIST)
-    assert modules == [{"entry_point": 1700, "revision": "2014-08-06"},
-                       {"entry_point": 62000, "revision": None}]
+    assert modules == [{"entry_point": 1700, "features": [1710], "revision": "2014-08-06"},
+                       {"entry_point": 62000, "features": [], "revision": None}]
     assert anticipated == {}
 
 
 def test_station_answer_gives_the_modules_and_the_bootstrap():
     modules, anticipated = parse_well_known(station_answer())
-    assert [m["entry_point"] for m in modules] == [70000, 62000, 10000200, 66600]
-    assert [m["revision"] for m in modules] == ["2026-11-26", "2026-09-01", "2026-10-02", "2026-11-24"]
+    assert [m["entry_point"] for m in modules] == [70000, 62000, 10000200, 2550, 66600]
+    assert [m["features"] for m in modules] == [[], [], [], [2948], []]
+    assert [m["revision"] for m in modules] == ["2026-12-04", "2026-09-01", "2026-10-02", "2026-11-14",
+                                                "2026-11-24"]
     assert anticipated == {BOOTSTRAP: BOOTSTRAP_VALUE}
 
 
 def test_list_alone():
     modules, anticipated = parse_well_known(station_answer(with_bootstrap=False))
-    assert len(modules) == 4
+    assert len(modules) == 5
     assert anticipated == {}
 
 
-def test_revision_as_a_string():
-    payload = cbor.dumps({WELL_KNOWN: [{1: 62000, 2: "2026-09-01"}, {1: 70000, 2: "not a date"}, {1: 1700, 2: 5}]})
+def test_a_revision_that_is_not_4_bytes_of_digits_is_ignored():
+    payload = cbor.dumps({WELL_KNOWN: [{1: 62000, 3: b"\x20\x26"}, {1: 70000, 3: b"\xff\xff\xff\xff"},
+                                       {1: 1700, 3: 20260901}]})
     modules, _ = parse_well_known(payload)
-    assert [m["revision"] for m in modules] == ["2026-09-01", None, None]
+    assert [m["revision"] for m in modules] == [None, None, None]
 
 
 def test_an_answer_that_is_not_the_list():
     for payload in (cbor.dumps(cbor.undefined),            # a device that does not implement it (draft)
                     cbor.dumps({BOOTSTRAP: {}}),            # another datastore node
                     cbor.dumps({WELL_KNOWN: {"a": 1}}),     # not a list
-                    cbor.dumps({WELL_KNOWN: [{2: 20260901}]}),   # an entry without entry-point
+                    cbor.dumps({WELL_KNOWN: [{3: b" &\t\x01"}]}),   # an entry without entry-point
+                    cbor.dumps({WELL_KNOWN: [{1: 62000, 2: 5}]}),   # features that are not a list
                     cbor.dumps([1, 2]), b"\xff"):
         try:
             parse_well_known(payload)
@@ -144,6 +151,7 @@ def test_one_request_gives_the_modules_and_the_bootstrap():
     assert cli._unknown_identity_sids() == []               # bme280 came with the list: its identities are known
     assert len(cli.filters) == 3
     assert "bme280@2026-10-02" in text and "ietf-schc-ccm2m-mgmt@2026-11-24" in text
+    assert "ietf-schc@2026-11-14  features: management" in text
 
 
 def test_the_bootstrap_is_asked_for_when_the_device_does_not_anticipate():
@@ -204,7 +212,7 @@ def test_a_module_found_nowhere_is_looked_up_in_the_dns_and_ignored():
 
 
 def test_an_older_sid_file_is_reported():
-    payload = cbor.dumps({WELL_KNOWN: [{1: 62000, 2: 20270101}]})
+    payload = cbor.dumps({WELL_KNOWN: [{1: 62000, 3: bytes.fromhex("20270101")}]})
     cli = FakeCLI({WELL_KNOWN: payload, BOOTSTRAP: cbor.dumps({BOOTSTRAP: BOOTSTRAP_VALUE})})
     text = run(cli)
     assert "the device has revision 2027-01-01, the SID file is older" in text

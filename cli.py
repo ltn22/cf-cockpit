@@ -2,9 +2,9 @@
 """Cockpit CLI — command-line interface for sensor monitoring.
 
 Discovery of the modules of the device. The client first FETCHes the well-known
-SID 70001, the list "module" of ietf-coreconf-well-known (draft-imtguy-core-
-restconf-coreconf-gateway): the answer gives the entry-point SID (and the
-revision) of every YANG module of the device. A device may also anticipate what
+SID 70001, the list "module" of ietf-coreconf-well-known (draft-toutain-core-
+restconf-coreconf-gateway): the answer gives the entry-point SID (with the
+supported features and the revision) of every YANG module of the device. A device may also anticipate what
 the client will ask next: the station adds /bootstrap to the same map,
 {70001: [...], 62002: {...}}, and the client takes it instead of asking for the
 bootstrap again, once the entry-point 62000 has told it which module is
@@ -57,12 +57,14 @@ _DEFAULT_EXT_RE = re.compile(r"ccm2m:(default-unit|default-precision|default-cat
 
 
 # ietf-coreconf-well-known: the module itself, and its list "module". A FETCH of the list answers
-# {70001: [{1: entry-point, 2: revision}, ...]}: the keys of an entry are the deltas from the SID of the list
-# (1 = leaf entry-point 70002, 2 = leaf revision 70003); the revision may be absent.
+# {70001: [{1: entry-point, 2: [feature, ...], 3: revision}, ...]}: the keys of an entry are the deltas from the
+# SID of the list (1 = leaf entry-point 70002, 2 = leaf-list feature 70003, 3 = leaf revision 70004); feature
+# and revision may be absent.
 WELL_KNOWN_MODULE_SID = 70000
 WELL_KNOWN_SID = 70001
 _ENTRY_POINT_KEY = 1
-_REVISION_KEY = 2
+_FEATURE_KEY = 2
+_REVISION_KEY = 3
 
 # SID and YANG files learned through the DNS (sid.yt) are kept here.
 SID_CACHE_DIR = (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
@@ -88,12 +90,10 @@ class FetchError(RuntimeError):
 
 
 def _revision_text(revision) -> str | None:
-    """A revision of the list "module": the integer YYYYMMDD or the string YYYY-MM-DD, as YYYY-MM-DD."""
-    if isinstance(revision, int) and not isinstance(revision, bool) and 10000101 <= revision <= 99991231:
-        text = str(revision)
+    """A revision of the list "module", 4 bytes with one nibble per digit (h'20260901'), as YYYY-MM-DD."""
+    if isinstance(revision, bytes) and len(revision) == 4 and revision.hex().isdigit():
+        text = revision.hex()
         return f"{text[:4]}-{text[4:6]}-{text[6:]}"
-    if isinstance(revision, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", revision):
-        return revision
     return None
 
 
@@ -102,7 +102,7 @@ def parse_well_known(payload: bytes) -> tuple[list[dict], dict]:
     Decode the answer to a FETCH of the well-known SID 70001.
 
     Returns (modules, anticipated). ``modules`` is the list of the modules of the device, each
-    {"entry_point": SID, "revision": "YYYY-MM-DD" or None}. ``anticipated`` is whatever else the
+    {"entry_point": SID, "features": [SID, ...], "revision": "YYYY-MM-DD" or None}. ``anticipated`` is whatever else the
     map holds, {SID: value}: what the device sent before it was asked, e.g. the bootstrap
     {62002: {...}}. Raises ValueError when the answer is not the list (a device that does not
     implement it may answer with the CBOR value undefined).
@@ -114,7 +114,10 @@ def parse_well_known(payload: bytes) -> tuple[list[dict], dict]:
     for entry in data[WELL_KNOWN_SID]:
         if not isinstance(entry, dict) or not isinstance(entry.get(_ENTRY_POINT_KEY), int):
             raise ValueError("an entry of the list of modules has no entry-point")
-        modules.append({"entry_point": entry[_ENTRY_POINT_KEY],
+        features = entry.get(_FEATURE_KEY, [])
+        if not isinstance(features, list):
+            raise ValueError("the features of an entry of the list of modules are not a list")
+        modules.append({"entry_point": entry[_ENTRY_POINT_KEY], "features": features,
                         "revision": _revision_text(entry.get(_REVISION_KEY))})
     anticipated = {sid: value for sid, value in data.items() if sid != WELL_KNOWN_SID}
     return modules, anticipated
@@ -158,6 +161,13 @@ class SidCatalog:
                              for d in meta.get("dependency-revision", [])},
         })
         return self.modules[-1]
+
+    def feature_names(self, mod: dict, features: list[int]) -> list[str]:
+        """The names of the features, from the .sid file of their module; the SID when it has no such item."""
+        meta = json.loads(mod["path"].read_text())
+        meta = meta.get("ietf-sid-file:sid-file", meta)
+        names = {int(i["sid"]): i["identifier"] for i in meta.get("item", []) if i.get("namespace") == "feature"}
+        return [names.get(f, str(f)) for f in features]
 
     def learn(self, sid: int, cache_dir: Path = SID_CACHE_DIR) -> dict | None:
         """
@@ -423,6 +433,8 @@ class CockpitCLI:
             note = ""
             if wanted and mod["revision"] < wanted:
                 note = f"  (warning: the device has revision {wanted}, the SID file is older)"
+            if m["features"]:
+                note = f"  features: {', '.join(self.catalog.feature_names(mod, m['features']))}{note}"
             print(f"    {sid:>9}  {mod['name']}@{mod['revision']}{note}")
         if learned:
             self.sid_paths += [str(mod["path"]) for mod in learned]

@@ -21,23 +21,23 @@ module ietf-coreconf-well-known {
      is well-known, so that a client can retrieve it without any
      prior knowledge of the device.";
 
-  revision 2026-11-26 {
+  revision 2026-12-04 {
     description
       "Initial revision.";
-    reference "draft-imtguy-core-restconf-coreconf-gateway";
+    reference "draft-toutain-core-restconf-coreconf-gateway";
   }
 
-  typedef compact-revision {
-    type union {
-      type uint32 {
-        range "10000101..99991231";
-      }
-      type sid:revision-identifier;
+  typedef revision-identifier {
+    type binary {
+      length "4";
     }
     description
-      "Revision of a module, either as an integer made of the
-       year, the month, and the day of the revision date
-       (YYYYMMDD), or as the revision date string (YYYY-MM-DD).";
+      "Revision date encoded as a binary string, each nibble
+       representing a digit of the revision date. For example,
+       revision 2018-09-21 is encoded as 0x20 0x18 0x09 0x21.";
+    reference
+      "draft-ietf-core-yang-library: Constrained YANG Module
+       Library";
   }
 
   list module {
@@ -51,8 +51,15 @@ module ietf-coreconf-well-known {
         "Entry-point SID of the module, that is the SID assigned
          to the module itself.";
     }
+    leaf-list feature {
+      type sid:sid;
+      description
+        "SID of a feature of the module supported by the device.
+         When no feature is listed, the device supports none of
+         the features of the module.";
+    }
     leaf revision {
-      type compact-revision;
+      type revision-identifier;
       description
         "Revision of the module implemented by the device. When
          absent, the client uses the latest SID file of the
