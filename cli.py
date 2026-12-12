@@ -876,6 +876,39 @@ class CockpitCLI:
                     pass
             print(f"  [{idx}] Observation stopped.")
 
+    async def cmd_set(self, idx: int, value: int):
+        """
+        Write quantity/value of the actuator idx (an iPATCH), e.g. the colour of a RGB LED: one integer
+        0x00RRGGBB, red on bits 23..16, green on bits 15..8 and blue on bits 7..0.
+
+        An actuator has no value to read back: the device answers 2.04 Changed when it has applied the
+        value, 4.04 if the entry is not an actuator, 4.00 if the value is out of its range.
+        """
+        if not self._check_idx(idx):
+            return
+        f, m_type, unit, precision = self._sensor(idx)
+        db_xpath = f"{self.module}:transducers/transducer"
+        xpath_value = f"/{db_xpath}{f}/quantity/value"
+        target_sid, key_values = self.ds._resolve_xpath(xpath_value)
+        ipatch_payload = cbor.dumps({tuple([target_sid] + key_values): value})
+
+        patch_req = aiocoap.Message(
+            transport_tuning=aiocoap.Unreliable,
+            code=aiocoap.numbers.codes.Code(7),  # iPATCH
+            payload=ipatch_payload,
+        )
+        patch_req.opt.uri_path = ('c',)
+        patch_req.opt.content_format = 140
+        patch_req.unresolved_remote = self._remote()
+
+        resp = await asyncio.wait_for(self.protocol.request(patch_req).response, timeout=self.timeout)
+        if resp.code.is_successful():
+            print(f"  [{idx}] {m_type} set to 0x{value:06X}  ({resp.code})")
+        elif resp.code == aiocoap.numbers.codes.Code.NOT_FOUND:
+            print(f"  [{idx}] {m_type} refused ({resp.code}): not an actuator of this device")
+        else:
+            print(f"  [{idx}] {m_type} refused: {resp.code}")
+
     async def cmd_alert(self, idx: int, t_min: float, t_max: float):
         """
         Set the sensor-alert thresholds of sensor idx, then observe the alert
@@ -1008,11 +1041,11 @@ class CockpitCLI:
             print(f"Connection error: {e}")
             return
 
-        print(f"Connected. {len(self.filters)} sensor(s) discovered, "
+        print(f"Connected. {len(self.filters)} transducer(s) discovered, "
               f"minimal step {self.minimal_step} s.")
         self.cmd_list()
-        print("Commands: list, refresh N, stat N, follow N [step] [n], alert N min max, stop N, quit"
-              "  (or: l, r N, s N, f N, a N min max, q)")
+        print("Commands: list, refresh N, stat N, follow N [step] [n], alert N min max, set N 0xRRGGBB, stop N, quit"
+              "  (or: l, r N, s N, f N, a N min max, c N 0xRRGGBB, q)")
 
         loop = asyncio.get_event_loop()
         while True:
@@ -1109,6 +1142,24 @@ class CockpitCLI:
                 except Exception as e:
                     print(f"  Error: {e}")
 
+            elif cmd in ('set', 'c'):
+                if len(parts) < 3:
+                    print("  Usage: set N 0xRRGGBB   (the actuator N of the list, colour in hexadecimal)")
+                    continue
+                try:
+                    n = int(parts[1])
+                    value = int(parts[2].lstrip('#'), 16)      # hexadecimal: 0x002300, 002300 or #002300
+                    if not 0 <= value <= 0xFFFFFF:
+                        print(f"  Error: colour {parts[2]} is out of 0x000000..0xFFFFFF")
+                        continue
+                    await self.cmd_set(n, value)
+                except ValueError:
+                    print(f"  Invalid argument: {' '.join(parts[1:])}")
+                except asyncio.TimeoutError:
+                    print(f"  [{parts[1]}] no answer from the device")
+                except Exception as e:
+                    print(f"  Error: {e}")
+
             elif cmd in ('unfollow', 'uf'):
                 if len(parts) < 2:
                     print("  Usage: unfollow N")
@@ -1126,6 +1177,8 @@ class CockpitCLI:
                 print("                          step in seconds (default: minimal-step)")
                 print("  alert / a N min max   — set thresholds on sensor N and print alerts as they arrive")
                 print("                          min/max in the sensor's unit")
+                print("  set / c N 0xRRGGBB    — write the colour of the actuator N (RGB LED); 0x00FF00 green,")
+                print("                          0x008000 half of it, 0 off. The value is written, never read back")
                 print("  stop N / uf N         — stop the observations (sends RST)")
                 print("  quit / q              — quit")
 
