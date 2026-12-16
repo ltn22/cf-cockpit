@@ -56,7 +56,7 @@ class FakeCLI(CockpitCLI):
     """A client that answers its FETCH itself and records them."""
 
     def __init__(self, answers, **kw):
-        super().__init__("[::1]", None, ["coreconf-m2m@2026-09-01.sid", "atmos@2026-08-24.sid"], **kw)
+        super().__init__("[::1]", None, ["coreconf-m2m@2026-12-14.sid", "atmos@2026-08-24.sid"], **kw)
         self.answers = answers
         self.fetched = []
         self.dns_lookups = 0
@@ -151,7 +151,12 @@ def test_one_request_gives_the_modules_and_the_bootstrap():
     assert cli._unknown_identity_sids() == []               # bme280 came with the list: its identities are known
     assert len(cli.filters) == 3
     assert "bme280@2026-10-02" in text and "ietf-schc-ccm2m-mgmt@2026-11-24" in text
-    assert "ietf-schc@2026-11-14  features: management" in text
+    assert "ietf-schc@2026-12-14  features: management" in text   # the latest local revision is loaded
+
+
+def test_the_default_model_has_the_command_of_an_actuator():
+    cli = FakeCLI({})
+    assert "/coreconf-m2m:transducers/transducer/quantity/command" in cli.model.sids   # `set` writes it, value is config false
 
 
 def test_the_bootstrap_is_asked_for_when_the_device_does_not_anticipate():

@@ -46,7 +46,7 @@ from pycoreconf.sid_dns import query_sid as dns_query_sid
 # Two modules are needed: coreconf-m2m carries the structure (containers,
 # lists, leaves) and atmos the transducer-type identities. CORECONFModel
 # merges several SID files into a single SID table.
-DEFAULT_SID_FILES = ["coreconf-m2m@2026-09-01", "atmos@2026-08-24"]
+DEFAULT_SID_FILES = ["coreconf-m2m@2026-12-14", "atmos@2026-08-24"]
 
 # default-unit / default-precision / default-category are YANG extensions, and
 # SID files carry no extension data — so they are read straight from the YANG
@@ -878,8 +878,9 @@ class CockpitCLI:
 
     async def cmd_set(self, idx: int, value: int):
         """
-        Write quantity/value of the actuator idx (an iPATCH), e.g. the colour of a RGB LED: one integer
-        0x00RRGGBB, red on bits 23..16, green on bits 15..8 and blue on bits 7..0.
+        Write quantity/command of the actuator idx (an iPATCH; quantity/value is config false, what is measured),
+        e.g. the colour of a RGB LED: one integer 0x00RRGGBB, red on bits 23..16, green on bits 15..8 and blue
+        on bits 7..0.
 
         An actuator has no value to read back: the device answers 2.04 Changed when it has applied the
         value, 4.04 if the entry is not an actuator, 4.00 if the value is out of its range.
@@ -888,7 +889,7 @@ class CockpitCLI:
             return
         f, m_type, unit, precision = self._sensor(idx)
         db_xpath = f"{self.module}:transducers/transducer"
-        xpath_value = f"/{db_xpath}{f}/quantity/value"
+        xpath_value = f"/{db_xpath}{f}/quantity/command"
         target_sid, key_values = self.ds._resolve_xpath(xpath_value)
         ipatch_payload = cbor.dumps({tuple([target_sid] + key_values): value})
 

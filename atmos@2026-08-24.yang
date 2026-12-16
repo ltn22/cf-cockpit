@@ -174,12 +174,16 @@ module atmos {
   identity x-orientation {
     base ccm2m:transducer-type;
     ccm2m:default-category "sensor";
+    ccm2m:default-unit "deg";
+    ccm2m:default-precision "1";
     description "X-axis orientation (raw accelerometer data).";
   }
 
   identity y-orientation {
     base ccm2m:transducer-type;
     ccm2m:default-category "sensor";
+    ccm2m:default-unit "deg";
+    ccm2m:default-precision "1";
     description "Y-axis orientation (raw accelerometer data).";
   }
 

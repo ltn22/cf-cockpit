@@ -1,0 +1,42 @@
+module led {
+  yang-version 1.1;
+  namespace "urn:ietf:params:xml:ns:yang:led";
+  prefix led;
+
+  import coreconf-m2m {
+    prefix ccm2m;
+  }
+
+  organization "OpenSCHC";
+  contact "https://openschc.net/";
+
+  description
+    "Transducer-type identities of LEDs, for use with the coreconf-m2m
+     generic M2M CoMI data model. A LED is an actuator: its transducer
+     has a command, written (iPATCH) to change the light, and a value,
+     read (FETCH) to know it.";
+
+  revision 2026-12-14 {
+    description
+      "The identity rgb also has the base ccm2m:actuator-type: the colour
+       is written in quantity/command.";
+  }
+  revision 2026-12-12 {
+    description
+      "Initial revision: the colour of an RGB LED. The identity carries the
+       ccm2m:default-category and ccm2m:default-precision extensions.";
+  }
+
+  identity rgb {
+    base ccm2m:transducer-type;
+    base ccm2m:actuator-type;
+    ccm2m:default-category "actuator";
+    ccm2m:default-precision "0";
+    description
+      "Colour of an RGB LED. The command and the value are one integer
+       0x00RRGGBB (red on bits 23..16, green on bits 15..8, blue on bits
+       7..0, each channel from 0 to 255), which fits an int32: 16711680
+       is red, 65280 green, 255 blue, 16777215 white and 0 off. It has
+       no unit.";
+  }
+}

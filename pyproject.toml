@@ -11,5 +11,5 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-pycoreconf = { git = "https://github.com/ltn22/pycoreconf.git", rev = "9a2134bffbd78c929b61f176d0ba3986069bb9a9" }
+pycoreconf = { git = "https://github.com/ltn22/pycoreconf.git", rev = "ff864d5fb00843da63197b2062440719f6144854" }
 aiocoap = { git = "https://github.com/ltn22/aiocoap.git" }
