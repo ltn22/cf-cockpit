@@ -36,6 +36,14 @@ import sys
 import urllib.request
 from pathlib import Path
 
+try:                                    # line editing and history (arrows, Ctrl-R) for the prompt
+    import readline
+except ImportError:                     # e.g. Windows without pyreadline: plain input()
+    readline = None
+
+HISTORY_FILE = Path.home() / ".cockpit_history"
+HISTORY_MAX = 500
+
 import aiocoap
 
 import cbor2 as cbor
@@ -329,9 +337,18 @@ class SidCatalog:
         return defaults
 
 
+# A class A device (LoRaWAN) hears a request after its next uplink: an answer takes up to a cycle of 60 s, more when
+# other messages wait before it, and a frame can be lost on the radio. A request without answer is sent again.
+TIMEOUT_S = 240.0       # an answer is given up after that long
+RETRANSMIT_S = 75.0     # the request is sent again when nothing came for that long...
+RETRIES = 2             # ...this many times: the last copy within EXCHANGE_LIFETIME (247 s), answered only once
+
+
 class CockpitCLI:
-    def __init__(self, host: str, port: int | None, sid_files: list[str], timeout: float = 10.0,
-                 well_known: bool = True):
+    def __init__(self, host: str, port: int | None, sid_files: list[str], timeout: float = TIMEOUT_S,
+                 well_known: bool = True, retransmit: float = RETRANSMIT_S, retries: int = RETRIES):
+        self.retransmit = retransmit
+        self.retries = retries
         self.well_known = well_known  # False: do not ask for the list of modules, use the DNS
         self.host = host
         self.port = port
@@ -347,6 +364,8 @@ class CockpitCLI:
         self.minimal_step = 1         # bootstrap/minimal-step, in seconds
         self._follow_tasks = {}  # idx -> asyncio.Task
         self._alert_tasks = {}   # idx -> asyncio.Task
+        self._registrations = {}  # ("follow"|"alert", idx) -> the request that registered the observation
+        self._stopping = {}       # ("follow"|"alert", idx) -> asyncio.Task of the deregistration
 
     def _structure_module(self) -> str:
         """The module defining the data tree, as opposed to the identity modules."""
@@ -367,6 +386,43 @@ class CockpitCLI:
         req.unresolved_remote = self._remote()
         return req
 
+    async def _response(self, request, message: aiocoap.Message):
+        """The response of a NON request made with handle_blockwise=False.
+
+        aiocoap only retransmits CON requests, and the SCHC Rules of the device carry no ACK. While nothing comes,
+        the same message is sent again, with its Message ID and its token: the device processes it once and gives
+        the same answer (RFC 7252, 4.5), and an Observe registration is not made twice.
+        """
+        again = asyncio.ensure_future(self._retransmit(message, request.response))
+        try:
+            return await asyncio.wait_for(request.response, timeout=self.timeout)
+        except asyncio.TimeoutError:
+            raise asyncio.TimeoutError(f"no answer after {self.timeout:g} s") from None
+        finally:
+            again.cancel()
+
+    async def _retransmit(self, message: aiocoap.Message, response):
+        for attempt in range(1, self.retries + 1):
+            await asyncio.sleep(self.retransmit)
+            if response.done() or message.mid is None:          # answered, or not sent over UDP
+                return
+            for interface in self.protocol.request_interfaces:
+                transport = getattr(getattr(interface, "token_interface", None), "message_interface", None)
+                if transport is not None:
+                    print(f"  … no answer after {attempt * self.retransmit:g} s, "
+                          f"sending the request again ({attempt}/{self.retries})")
+                    transport.send(message)
+                    break
+
+    async def _request(self, message: aiocoap.Message):
+        """Send a NON request and return its response."""
+        response = await self._response(self.protocol.request(message, handle_blockwise=False), message)
+        block2 = response.opt.block2
+        if block2 is not None and block2.more:      # a server that cuts its answers: let aiocoap collect them
+            whole = message.copy(mid=None, token=b"")
+            response = await asyncio.wait_for(self.protocol.request(whole).response, timeout=self.timeout)
+        return response
+
     async def _fetch(self, instance_id) -> bytes:
         """FETCH one instance identifier and return the raw CORECONF payload.
 
@@ -374,7 +430,7 @@ class CockpitCLI:
         node; there is no way to ask for less.
         """
         req = self._coap_request("c", cbor.dumps(instance_id))
-        resp = await asyncio.wait_for(self.protocol.request(req).response, timeout=self.timeout)
+        resp = await self._request(req)
         if not resp.code.is_successful():
             raise FetchError(instance_id, resp.code)
         return resp.payload
@@ -725,15 +781,73 @@ class CockpitCLI:
         print()
 
     async def cmd_stop(self, idx: int):
-        """Stop the observations of sensor idx: cancel locally, aiocoap sends RST on the next notification."""
+        """Stop the observations of sensor idx and tell the device (RFC 7641, 3.6).
+
+        The deregistration runs in the background: the device hears it after its next uplink.
+        """
         stopped = False
-        for tasks in (self._follow_tasks, self._alert_tasks):
+        for kind, tasks in (("follow", self._follow_tasks), ("alert", self._alert_tasks)):
             task = tasks.pop(idx, None)
-            if task is not None and not task.done():
-                task.cancel()
-                stopped = True
+            if task is None or task.done():
+                continue
+            stopped = True
+            registration = self._registrations.pop((kind, idx), None)
+            task.cancel()
+            if registration is not None:
+                print(f"  [{idx}] telling the device to stop the {kind} (answered after its next uplink)…")
+                self._stopping[(kind, idx)] = asyncio.ensure_future(
+                    self._deregister(kind, idx, registration, task))
         if not stopped:
             print(f"  Sensor {idx} not observed.")
+
+    async def _deregister(self, kind: str, idx: int, registration: aiocoap.Message, observer: asyncio.Task):
+        """The FETCH of the registration with Observe 1 and its token: the device removes the observation."""
+        await asyncio.wait([observer])          # it has given up its interest in the token
+        if not registration.token:              # the registration never left
+            return
+        try:
+            for _ in range(1 + self.retries):
+                message = self._coap_request("s", registration.payload)
+                message.opt.observe = 1
+                self._keep_token(message, registration.token)
+                response = await self._response(self.protocol.request(message, handle_blockwise=False), message)
+                if response.opt.observe is None:
+                    break                       # else a notification that was on its way: ask again
+            if response.opt.observe is not None:
+                print(f"  [{idx}] {kind}: the device still notifies")
+            elif response.code.is_successful():
+                print(f"  [{idx}] the device stopped the {kind}.")
+            else:
+                print(f"  [{idx}] the device refused to stop the {kind}: {response.code}")
+        except Exception as e:
+            print(f"  [{idx}] {kind} not confirmed stopped: {e}")
+
+    def _keep_token(self, message: aiocoap.Message, token: bytes):
+        """Have aiocoap send `message` with `token`: it draws a new one for every request."""
+        message.cockpit_token = token
+        for manager in self.protocol.request_interfaces:
+            if not hasattr(manager, "next_token") or hasattr(manager, "cockpit_request"):
+                continue
+            manager.cockpit_request = manager.request
+
+            def request(pipe, manager=manager):
+                wanted = getattr(pipe.request, "cockpit_token", None)
+                if wanted is None:
+                    return manager.cockpit_request(pipe)
+                manager.next_token = lambda: wanted
+                try:
+                    manager.cockpit_request(pipe)
+                finally:
+                    del manager.next_token
+
+            manager.request = request
+
+    async def _after_stop(self, kind: str, idx: int):
+        """A new observation waits for the removal of the former one, whose late copy would remove it."""
+        pending = self._stopping.get((kind, idx))
+        if pending is not None and not pending.done():
+            print(f"  [{idx}] waiting for the former {kind} to be stopped…")
+            await asyncio.wait([pending])
 
     async def cmd_follow(self, idx: int, step: int | None = None, max_samples: int = 3):
         if not self._check_idx(idx):
@@ -751,6 +865,7 @@ class CockpitCLI:
             print(f"  [{idx}] step {requested} s < minimal-step, raised to {step} s.")
 
         try:
+            await self._after_stop("follow", idx)
             f, m_type, unit, precision = self._sensor(idx)
             db_xpath = f"{self.module}:transducers/transducer"
 
@@ -776,7 +891,7 @@ class CockpitCLI:
             patch_req.opt.content_format = 140
             patch_req.unresolved_remote = self._remote()
 
-            resp = await asyncio.wait_for(self.protocol.request(patch_req).response, timeout=self.timeout)
+            resp = await self._request(patch_req)
             if not resp.code.is_successful():
                 print(f"  iPATCH error: {resp.code}")
                 return
@@ -799,7 +914,8 @@ class CockpitCLI:
             obs_req.unresolved_remote = self._remote()
 
             obs = self.protocol.request(obs_req, handle_blockwise=False)
-            first = await asyncio.wait_for(obs.response, timeout=self.timeout)
+            self._registrations[("follow", idx)] = obs_req
+            first = await self._response(obs, obs_req)
             if not first.code.is_successful():
                 print(f"  Observe error: {first.code}")
                 return
@@ -860,6 +976,8 @@ class CockpitCLI:
             print(f"  [{idx}] error: {e}")
         finally:
             if obs is not None:
+                if self._registrations.get(("follow", idx)) is obs_req:
+                    del self._registrations[("follow", idx)]
                 # obs.observation.cancel() sets cancelled=True, but the internal
                 # generator (_run) only sees the flag on the next notification.
                 # _stop_interest() forces it immediately: the next notification
@@ -902,7 +1020,7 @@ class CockpitCLI:
         patch_req.opt.content_format = 140
         patch_req.unresolved_remote = self._remote()
 
-        resp = await asyncio.wait_for(self.protocol.request(patch_req).response, timeout=self.timeout)
+        resp = await self._request(patch_req)
         if resp.code.is_successful():
             print(f"  [{idx}] {m_type} set to 0x{value:06X}  ({resp.code})")
         elif resp.code == aiocoap.numbers.codes.Code.NOT_FOUND:
@@ -925,6 +1043,7 @@ class CockpitCLI:
         obs = None
 
         try:
+            await self._after_stop("alert", idx)
             f, m_type, unit, precision = self._sensor(idx)
             if precision is None:
                 print(f"  [{idx}] unknown precision — thresholds cannot be converted.")
@@ -957,7 +1076,7 @@ class CockpitCLI:
             patch_req.opt.content_format = 140
             patch_req.unresolved_remote = self._remote()
 
-            resp = await asyncio.wait_for(self.protocol.request(patch_req).response, timeout=self.timeout)
+            resp = await self._request(patch_req)
             if not resp.code.is_successful():
                 print(f"  iPATCH error: {resp.code}")
                 return
@@ -976,7 +1095,8 @@ class CockpitCLI:
             obs_req.unresolved_remote = self._remote()
 
             obs = self.protocol.request(obs_req, handle_blockwise=False)
-            first = await asyncio.wait_for(obs.response, timeout=self.timeout)
+            self._registrations[("alert", idx)] = obs_req
+            first = await self._response(obs, obs_req)
             if not first.code.is_successful():
                 print(f"  Observe error: {first.code}")
                 return
@@ -1016,6 +1136,8 @@ class CockpitCLI:
             print(f"  [{idx}] error: {e}")
         finally:
             if obs is not None:
+                if self._registrations.get(("alert", idx)) is obs_req:
+                    del self._registrations[("alert", idx)]
                 if obs.observation is not None:
                     try:
                         obs.observation.cancel()
@@ -1030,6 +1152,13 @@ class CockpitCLI:
     # ------------------------------------------------------------------ #
     # REPL                                                                 #
     # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _save_history():
+        try:
+            readline.write_history_file(HISTORY_FILE)
+        except OSError:
+            pass
 
     async def run(self):
         host_display = f"{self.host}:{self.port}" if self.port else self.host
@@ -1048,10 +1177,20 @@ class CockpitCLI:
         print("Commands: list, refresh N, stat N, follow N [step] [n], alert N min max, set N 0xRRGGBB, stop N, quit"
               "  (or: l, r N, s N, f N, a N min max, c N 0xRRGGBB, q)")
 
+        if readline:
+            readline.set_history_length(HISTORY_MAX)
+            try:
+                readline.read_history_file(HISTORY_FILE)
+            except OSError:
+                pass                    # first run: no history yet
+            import atexit
+            atexit.register(self._save_history)
+
         loop = asyncio.get_event_loop()
         while True:
+            print()                     # blank line outside the prompt, so readline redraws it correctly
             try:
-                line = await loop.run_in_executor(None, lambda: input("\ncockpit> ").strip())
+                line = await loop.run_in_executor(None, lambda: input("cockpit> ").strip())
             except (EOFError, KeyboardInterrupt):
                 print("\nGoodbye.")
                 break
@@ -1180,7 +1319,7 @@ class CockpitCLI:
                 print("                          min/max in the sensor's unit")
                 print("  set / c N 0xRRGGBB    — write the colour of the actuator N (RGB LED); 0x00FF00 green,")
                 print("                          0x008000 half of it, 0 off. The value is written, never read back")
-                print("  stop N / uf N         — stop the observations (sends RST)")
+                print("  stop N / uf N         — stop the observations and tell the device")
                 print("  quit / q              — quit")
 
             else:
@@ -1198,7 +1337,12 @@ def main():
     parser.add_argument("--no-well-known", action="store_true",
                         help="do not ask for the list of modules (SID 70001): read the bootstrap and "
                          "look the unknown transducer types up in the DNS, as before")
-    parser.add_argument("--timeout", type=float, default=10.0,          help="CoAP timeout in seconds (default: 10)")
+    parser.add_argument("--timeout", type=float, default=TIMEOUT_S,
+                        help="give up an answer after that many seconds (default: %(default)g)")
+    parser.add_argument("--retransmit", type=float, default=RETRANSMIT_S,
+                        help="send a request again when no answer came for that many seconds (default: %(default)g)")
+    parser.add_argument("--retries", type=int, default=RETRIES,
+                        help="how many times a request is sent again (default: %(default)s; 0: never)")
     parser.add_argument("-v", "--verbose", action="store_true",         help="Verbose logs")
     args = parser.parse_args()
 
@@ -1210,7 +1354,8 @@ def main():
     import aiocoap.meta
     print(f"cli v{__version__}  aiocoap v{aiocoap.meta.version}")
 
-    cli = CockpitCLI(args.host, args.port, args.model, timeout=args.timeout, well_known=not args.no_well_known)
+    cli = CockpitCLI(args.host, args.port, args.model, timeout=args.timeout, well_known=not args.no_well_known,
+                     retransmit=args.retransmit, retries=args.retries)
     asyncio.run(cli.run())
 
 
