@@ -55,8 +55,8 @@ def station_answer(with_bootstrap=True) -> bytes:
 class FakeCLI(CockpitCLI):
     """A client that answers its FETCH itself and records them."""
 
-    def __init__(self, answers, **kw):
-        super().__init__("[::1]", None, ["coreconf-m2m@2026-12-14.sid", "atmos@2026-08-24.sid"], **kw)
+    def __init__(self, answers, sid_files=("coreconf-m2m@2026-12-14.sid", "atmos@2026-08-24.sid"), **kw):
+        super().__init__("[::1]", None, list(sid_files), **kw)
         self.answers = answers
         self.fetched = []
         self.dns_lookups = 0
@@ -221,6 +221,19 @@ def test_an_older_sid_file_is_reported():
     cli = FakeCLI({WELL_KNOWN: payload, BOOTSTRAP: cbor.dumps({BOOTSTRAP: BOOTSTRAP_VALUE})})
     text = run(cli)
     assert "the device has revision 2027-01-01, the SID file is older" in text
+
+
+def test_the_newer_revision_of_the_device_is_loaded_when_its_file_is_there():
+    payload = cbor.dumps({WELL_KNOWN: [{1: 62000, 3: bytes.fromhex("20261214")}]})
+    cli = FakeCLI({WELL_KNOWN: payload, BOOTSTRAP: cbor.dumps({BOOTSTRAP: BOOTSTRAP_VALUE})},
+                  sid_files=["coreconf-m2m@2026-09-01.sid", "atmos@2026-08-24.sid"])
+    command = "/coreconf-m2m:transducers/transducer/quantity/command"    # came with the revision 2026-12-14
+    assert command not in cli.model.sids
+    text = run(cli)
+    assert "coreconf-m2m@2026-12-14" in text and "the SID file is older" not in text
+    assert command in cli.model.sids
+    assert [m["name"] for m in cli.catalog.modules].count("coreconf-m2m") == 1
+    assert cli.module == "coreconf-m2m"
 
 
 def test_find_local_takes_the_latest_revision_of_the_module_that_covers_the_sid():

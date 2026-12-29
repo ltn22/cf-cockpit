@@ -265,6 +265,24 @@ class SidCatalog:
                 return self._add(found)
         return None
 
+    def use_revision(self, mod: dict, revision: str, folders=None) -> dict | None:
+        """
+        Replace *mod* by the *revision* of the same module, the one the device has, when its SID file is next to
+        the loaded one, in this program's folder or in the cache. Returns the new record, or None: *mod* stays.
+        """
+        name = f"{mod['name']}@{revision}.sid"
+        if folders is None:
+            folders = [mod["path"].parent, Path(__file__).resolve().parent, SID_CACHE_DIR]
+        for folder in folders:
+            path = Path(folder) / name
+            if path.is_file():
+                new = self._add(path)
+                self.modules.pop()
+                self.modules[self.modules.index(mod)] = new     # the order of the modules stays
+                self._defaults.pop(mod["name"], None)
+                return new
+        return None
+
     def module_of(self, sid: int | None) -> dict | None:
         """The module whose assignment-range covers *sid*."""
         if sid is None:
@@ -472,6 +490,7 @@ class CockpitCLI:
         """
         print("\n  Modules of the device (ietf-coreconf-well-known)")
         learned = []
+        loaded = {str(mod["path"]) for mod in self.catalog.modules}
         for m in modules:
             sid, wanted = m["entry_point"], m["revision"]
             if sid == WELL_KNOWN_MODULE_SID:
@@ -481,7 +500,9 @@ class CockpitCLI:
             mod = self.catalog.find_local(sid)
             if mod is None:
                 mod = self.catalog.learn(sid)
-            if mod is not None and not known:
+            if mod is not None and wanted and mod["revision"] < wanted:
+                mod = self.catalog.use_revision(mod, wanted) or mod
+            if mod is not None and (not known or str(mod["path"]) not in loaded):
                 learned.append(mod)
             if mod is None:
                 print(f"    {sid:>9}  unknown module: its values will be ignored")
@@ -493,7 +514,7 @@ class CockpitCLI:
                 note = f"  features: {', '.join(self.catalog.feature_names(mod, m['features']))}{note}"
             print(f"    {sid:>9}  {mod['name']}@{mod['revision']}{note}")
         if learned:
-            self.sid_paths += [str(mod["path"]) for mod in learned]
+            self.sid_paths = [str(mod["path"]) for mod in self.catalog.modules]
             self.model = CORECONFModel(self.sid_paths)
             self.module = self._structure_module()
 
